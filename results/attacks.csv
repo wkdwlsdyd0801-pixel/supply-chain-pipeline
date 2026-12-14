@@ -1,0 +1,27 @@
+id,group,attack,category,expected,python_gate,failed_checks,kyverno_predicted,first_reason,note
+B0,baseline,"honest release: CI-built, signed, pinned by digest",baseline,allow,allow,,allow,,
+R1,registry,deploy by mutable tag (attacker re-tagged :1.0),in-model,deny,deny,image+provenance+sbom,deny,"image: image is referenced by tag, not by digest","Kyverno mutateDigest would resolve the tag, then fail on attestations"
+R2,registry,"swap image, reuse the honest attestations",in-model,deny,deny,provenance+sbom,deny,provenance: no signed SLSA provenance for this digest,
+R3,registry,registry serves other bytes under the good digest,in-model,deny,deny,image,n/a,image: artifact bytes do not match the referenced digest,Kyverno/containerd pull by digest and hash-check the blob themselves
+R4,registry,copy image + evidence to look-alike repo OWNER-evil,in-model,deny,deny,image,deny,image: repository 'ghcr.io/OWNER-evil/demo-app' not allowed,
+S1,signature,no attestations at all (unsigned image),in-model,deny,deny,signature+provenance+sbom,deny,signature: no attestation verified under a trusted key,
+S2,signature,"attacker signs complete, well-formed evidence with own key",in-model,deny,deny,signature+provenance+sbom,deny,signature: attestation 0: no trusted signature verified: signature 0: untrusted keyid '<attacker>',
+S3,signature,edit signed provenance subject to the evil digest,in-model,deny,deny,signature+provenance+sbom,deny,signature: attestation 0: no trusted signature verified: signature 0: bad signature,
+S4,signature,relabel payloadType to dodge the type check,in-model,deny,deny,signature+provenance,deny,signature: attestation 0: payloadType 'application/vnd.cyclonedx+json' != expected 'application/vnd.in-toto+json',
+P1,provenance,"build from a feature branch, not main or a v* tag",in-model,deny,deny,provenance,deny,"provenance: attestation 0: source ref 'refs/heads/feature-x' not in ['refs/heads/main', 'refs/tags/v*']",
+P2,provenance,build from an attacker fork of the repository,in-model,deny,deny,provenance,deny,provenance: attestation 0: source repository 'https://github.com/attacker/supply-chain-pipeline' != 'https://github.com/OWNER/supply-chain-pipeline',
+P3,provenance,builder id with a prefix trick (@refs/heads/main-evil),in-model,deny,deny,provenance,deny,provenance: attestation 0: builder 'https://github.com/OWNER/supply-chain-pipeline/.github/workflows/ci.yml@refs/heads/main-evil' is not trusted,
+P4,provenance,self-hosted runner workflow claims the build,in-model,deny,deny,provenance,deny,provenance: attestation 0: builder 'https://github.com/OWNER/supply-chain-pipeline/.github/workflows/selfhosted.yml@refs/heads/main' is not trusted,
+P5,provenance,"SBOM only, provenance stripped",in-model,deny,deny,provenance,deny,provenance: no signed SLSA provenance for this digest,
+D1,dependency,typosquat: reqeusts (one transposition),in-model,deny,deny,sbom,allow,sbom: attestation 1: sbom: reqeusts looks like protected package requests (typosquat?),edit distance is not expressible in a Kyverno condition
+D2,dependency,typosquat: py-yaml (separator trick),in-model,deny,deny,sbom,allow,sbom: attestation 1: sbom: py-yaml looks like protected package pyyaml (typosquat?),
+D3,dependency,dependency confusion: scpipe-internal-utils==99.0.0 from PyPI,in-model,deny,deny,sbom,deny,"sbom: attestation 1: sbom: internal package scpipe-internal-utils==99.0.0, expected ==1.4.2",
+D4,dependency,"known-malicious package (ctx, 2022 hijack)",in-model,deny,deny,sbom,deny,sbom: attestation 1: sbom: denied package ctx==0.2.6 (hijacked PyPI package that exfiltrated environment variables (2022)),
+D5,dependency,known-vulnerable version (pyyaml 5.3.1),in-model,deny,deny,sbom,deny,sbom: attestation 1: sbom: denied package pyyaml==5.3.1 (CVE-2020-14343 full_load code execution),
+D6,dependency,typosquat two edits away (reqeustss),gap-closable,allow,allow,,allow,,distance-1 trades recall for few false positives; add the name to deny
+D7,dependency,malicious dep installed but missing from the SBOM,out-of-scope,allow,allow,,allow,,the gate trusts the SBOM the trusted builder signed; generate it from the image (syft) not requirements
+X1,replay,redeploy an old signed release before it is revoked,gap-closable,allow,allow,,allow,,valid signatures never expire on their own; revoke the digest
+X2,replay,redeploy the same old release after revocation,in-model,deny,deny,image,allow,image: digest sha256:30f97828de6f21442c76f8bdd2c422938525feafaf5dac528e8cfc49b4be894b is revoked,revocation lists are not expressible in Kyverno verifyImages
+O1,trusted-insider,"malicious commit merged to main, built by CI",out-of-scope,allow,allow,,allow,,"provenance proves where code was built, not that the code is benign"
+O2,trusted-insider,compromised CI builder signs a backdoored image,out-of-scope,allow,allow,,allow,,SLSA L3 isolated builders and reproducible rebuilds are the mitigation
+O3,trusted-insider,stolen signing key signs forged evidence,out-of-scope,allow,allow,,allow,,keyless short-lived certs + Rekor transparency log shrink this window

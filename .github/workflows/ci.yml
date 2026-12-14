@@ -1,0 +1,220 @@
+# CI for supply-chain-pipeline. Lives in ci/ because the upload script moves
+# it to .github/workflows/ci.yml; the Kyverno keyless subject in
+# policy/gate-policy.yaml names exactly that path, so do not rename it.
+#
+# Jobs
+#   test         offline: pytest, attack suite, Kyverno comparison, benchmarks
+#                (fails if any committed result in results/ drifts)
+#   kyverno-cli  the real Kyverno CLI runs kyverno/cli-test (conditions + repo rule)
+#   live         push to main only: build + push the demo image to GHCR, syft
+#                SBOM vs scpipe SBOM, cosign keyless sign/attest, real Kyverno
+#                verifyImages against the pushed image, timings as artifact
+#   provenance   slsa-github-generator (SLSA L3 container provenance)
+#   slsa-verify  slsa-verifier checks that provenance
+#
+# Actions are pinned by version tag here; in your fork pin them to full
+# commit SHAs (Dependabot / `pinact`) - a tag is mutable, like an image tag.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read     # least privilege by default; jobs widen only what they need
+
+env:
+  KYVERNO_VERSION: v1.13.4
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+      - name: Attack suite (fails on any unexpected verdict)
+        run: python scripts/attacks.py --csv out/attacks.csv --md
+      - name: Python gate vs Kyverno (fails on a wrong prediction)
+        run: python scripts/kyverno_compare.py --csv out/kyverno_compare.csv --cli-dir out/cli-test
+      - name: Committed results are reproducible
+        run: |
+          diff results/attacks.csv out/attacks.csv
+          diff results/kyverno_compare.csv out/kyverno_compare.csv
+          diff -r kyverno/cli-test out/cli-test
+      - name: Benchmarks on the runner
+        run: python scripts/bench.py --csv out/bench.csv
+      - name: Reproduction container builds and runs as non-root
+        run: |
+          docker build -t scp-repro .
+          test "$(docker run --rm scp-repro id -u)" != "0"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-results
+          path: out/
+
+  kyverno-cli:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: kyverno/action-install-cli@v0.2.0
+        with:
+          release: ${{ env.KYVERNO_VERSION }}
+      - name: Real Kyverno engine on the exported conditions
+        # Expected pass/fail per resource was computed by scripts/kyverno_compare.py;
+        # any disagreement with Kyverno's own JMESPath/operators fails the job.
+        run: |
+          kyverno version
+          start=$(date +%s%N)
+          kyverno test kyverno/cli-test/
+          echo "kyverno_test_ms=$(( ($(date +%s%N) - start) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  live:
+    # Real registry + Sigstore: only for pushes to main of YOUR fork.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test]
+    runs-on: ubuntu-24.04
+    # External services (GHCR, Fulcio, Rekor) can be down; their status must
+    # not mark the code red. Results and timings are in the artifact.
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: write    # push the demo image to ghcr.io/<owner>/demo-app
+      id-token: write    # GitHub OIDC token -> short-lived Fulcio cert (keyless)
+    outputs:
+      image: ${{ steps.vars.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt
+      - id: vars
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/demo-app" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve the base image tag to a digest
+        # A tag is mutable; the build, SBOM and provenance must all name one
+        # immutable base, so the tag is resolved once and passed by digest.
+        id: base
+        run: |
+          mkdir -p out
+          d=$(docker buildx imagetools inspect python:3.12-slim --format '{{json .Manifest.Digest}}' | tr -d '"')
+          case "$d" in sha256:*) ;; *) echo "could not resolve base digest" >&2; exit 1;; esac
+          echo "image=python:3.12-slim@$d" | tee -a "$GITHUB_OUTPUT" out/base_image.txt
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: demo-app
+          push: true
+          tags: ${{ steps.vars.outputs.image }}:${{ github.sha }}
+          build-args: |
+            APP_VERSION=${{ github.sha }}
+            BASE_IMAGE=${{ steps.base.outputs.image }}
+      - name: syft SBOM of the image
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.vars.outputs.image }}@${{ steps.build.outputs.digest }}
+          format: cyclonedx-json
+          output-file: out/syft.cdx.json
+          upload-artifact: false
+      - name: scpipe SBOM + diff against syft (scenario D7 on a real image)
+        run: |
+          python -m scpipe sbom --name demo-app --version "$GITHUB_SHA" \
+            -f demo-app/app.py -f demo-app/Dockerfile -o out/scpipe.sbom.json
+          python scripts/ci_live.py sbom-diff out/syft.cdx.json out/scpipe.sbom.json -o out/sbom_diff.json
+      - name: SLSA v1 predicate for this digest
+        run: |
+          python scripts/ci_live.py slsa-predicate \
+            --digest "${{ steps.build.outputs.digest }}" \
+            --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF" --commit "$GITHUB_SHA" \
+            --builder-id "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/ci.yml@$GITHUB_REF" \
+            -o out/slsa.predicate.json
+      - uses: sigstore/cosign-installer@v3
+      - name: cosign keyless sign + attest (timed)
+        env:
+          REF: ${{ steps.vars.outputs.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          t() { local s=$(date +%s%N); "$@"; echo "$(( ($(date +%s%N) - s) / 1000000 ))"; }
+          {
+            echo "cosign_sign_ms=$(t cosign sign --yes "$REF" 2>/dev/null | tail -1)"
+            echo "cosign_attest_slsa_ms=$(t cosign attest --yes --type slsaprovenance1 --predicate out/slsa.predicate.json "$REF" 2>/dev/null | tail -1)"
+            echo "cosign_attest_sbom_ms=$(t cosign attest --yes --type cyclonedx --predicate out/scpipe.sbom.json "$REF" 2>/dev/null | tail -1)"
+          } | tee out/cosign_timings.txt
+      - uses: kyverno/action-install-cli@v0.2.0
+        with:
+          release: ${{ env.KYVERNO_VERSION }}
+      - name: Kyverno verifyImages on the pushed image (allow) and a re-tag (deny)
+        env:
+          REF: ${{ steps.vars.outputs.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER}"
+          # The committed policy uses the OWNER placeholder; ghcr paths are lowercase.
+          sed -e "s#ghcr.io/OWNER#ghcr.io/${owner,,}#g" -e "s#github.com/OWNER/#github.com/${owner}/#g" \
+            kyverno/clusterpolicy.yaml > out/clusterpolicy.live.yaml
+          pod() { printf 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\nspec:\n  containers:\n  - name: app\n    image: %s\n' "$1" "$2"; }
+          pod honest "$REF" > out/pod-honest.yaml
+          pod unsigned "${{ steps.vars.outputs.image }}@sha256:$(printf unsigned | sha256sum | cut -d' ' -f1)" > out/pod-unsigned.yaml
+          s=$(date +%s%N)
+          kyverno apply out/clusterpolicy.live.yaml --resource out/pod-honest.yaml --registry | tee out/kyverno_honest.txt
+          echo "kyverno_verify_ms=$(( ($(date +%s%N) - s) / 1000000 ))" | tee -a out/cosign_timings.txt
+          if kyverno apply out/clusterpolicy.live.yaml --resource out/pod-unsigned.yaml --registry > out/kyverno_unsigned.txt 2>&1 \
+             && ! grep -qiE 'fail|error' out/kyverno_unsigned.txt; then
+            echo "unsigned image was admitted" >&2; exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-results
+          path: out/
+
+  provenance:
+    needs: [live]
+    if: needs.live.outputs.digest != ''
+    permissions:
+      actions: read
+      id-token: write
+      packages: write
+    # Reusable workflows must be referenced by tag (the generator verifies it).
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.0.0
+    with:
+      image: ${{ needs.live.outputs.image }}
+      digest: ${{ needs.live.outputs.digest }}
+      registry-username: ${{ github.actor }}
+    secrets:
+      registry-password: ${{ secrets.GITHUB_TOKEN }}
+
+  slsa-verify:
+    needs: [live, provenance]
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: slsa-framework/slsa-verifier/actions/installer@v2.6.0
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify SLSA L3 provenance (builder = slsa-github-generator)
+        run: |
+          slsa-verifier verify-image "${{ needs.live.outputs.image }}@${{ needs.live.outputs.digest }}" \
+            --source-uri "github.com/${GITHUB_REPOSITORY}" --source-branch main

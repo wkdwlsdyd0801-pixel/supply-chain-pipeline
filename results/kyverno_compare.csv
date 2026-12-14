@@ -1,0 +1,27 @@
+id,category,expected,python_gate,kyverno_predicted,kyverno_derived,verify_images_only,kyverno_reason
+B0,baseline,allow,allow,allow,allow,allow,
+R1,in-model,deny,deny,deny,deny,deny,no signature from the keyless identity for this digest
+R2,in-model,deny,deny,deny,deny,deny,no signature from the keyless identity for this digest
+R3,in-model,deny,deny,n/a,n/a,n/a,content-addressed pull rejects mismatched bytes
+R4,in-model,deny,deny,deny,deny,allow,restrict-image-repositories: images must come from an allowed repository
+S1,in-model,deny,deny,deny,deny,deny,no signature from the keyless identity for this digest
+S2,in-model,deny,deny,deny,deny,deny,no signature from the keyless identity for this digest
+S3,in-model,deny,deny,deny,deny,deny,no signature from the keyless identity for this digest
+S4,in-model,deny,deny,deny,deny,deny,no https://slsa.dev/provenance/v1 attestation
+P1,in-model,deny,deny,deny,deny,deny,https://slsa.dev/provenance/v1: buildDefinition.externalParameters.ref
+P2,in-model,deny,deny,deny,deny,deny,https://slsa.dev/provenance/v1: buildDefinition.externalParameters.repository
+P3,in-model,deny,deny,deny,deny,deny,https://slsa.dev/provenance/v1: runDetails.builder.id
+P4,in-model,deny,deny,deny,deny,deny,https://slsa.dev/provenance/v1: runDetails.builder.id
+P5,in-model,deny,deny,deny,deny,deny,no https://slsa.dev/provenance/v1 attestation
+D1,in-model,deny,deny,allow,allow,allow,
+D2,in-model,deny,deny,allow,allow,allow,
+D3,in-model,deny,deny,deny,deny,deny,https://cyclonedx.org/bom: internal package scpipe-internal-utils must be ==1.4.2
+D4,in-model,deny,deny,deny,deny,deny,https://cyclonedx.org/bom: hijacked PyPI package that exfiltrated environment variables (2022)
+D5,in-model,deny,deny,deny,deny,deny,https://cyclonedx.org/bom: CVE-2020-14343 full_load code execution
+D6,gap-closable,allow,allow,allow,allow,allow,
+D7,out-of-scope,allow,allow,allow,allow,allow,
+X1,gap-closable,allow,allow,allow,allow,allow,
+X2,in-model,deny,deny,allow,allow,allow,
+O1,out-of-scope,allow,allow,allow,allow,allow,
+O2,out-of-scope,allow,allow,allow,allow,allow,
+O3,out-of-scope,allow,allow,allow,allow,allow,

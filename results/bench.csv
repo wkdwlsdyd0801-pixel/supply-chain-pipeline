@@ -1,0 +1,24 @@
+metric,n,value,unit,note
+sbom_build_p50,10,0.107,ms,
+sbom_build_p95,10,0.193,ms,
+sbom_bytes,10,2968,bytes,"canonical JSON, 1 sha256 per package"
+sbom_build_p50,100,0.88,ms,
+sbom_build_p95,100,1.566,ms,
+sbom_bytes,100,26328,bytes,"canonical JSON, 1 sha256 per package"
+sbom_build_p50,1000,8.668,ms,
+sbom_build_p95,1000,15.126,ms,
+sbom_bytes,1000,259608,bytes,"canonical JSON, 1 sha256 per package"
+dsse_sign_p50,100,0.121,ms,ECDSA P-256 over PAE
+dsse_sign_p95,100,0.198,ms,
+dsse_verify_p50,100,0.312,ms,incl. strict base64 + canonical DER
+dsse_verify_p95,100,0.359,ms,
+sbom_attestation_bytes,100,35660,bytes,"DSSE envelope, base64 payload"
+provenance_attestation_bytes,1,1260,bytes,SLSA v1 statement in DSSE
+gate_allow_p50,2,0.302,ms,"honest release, 2 attestations"
+gate_allow_p95,2,0.459,ms,
+gate_deny_p50,2,0.031,ms,attacker-signed evidence (S2)
+gate_allow_sbom100_p50,100,1.285,ms,SBOM with 100 packages (typosquat scan)
+attack_suite_p50,26,19.7,ms,"25 attacks + baseline, incl. key generation"
+cli_gate_process_p50,2,100.7,ms,"python -m scpipe gate, cold process"
+cli_gate_process_p95,2,130.3,ms,
+environment,0,0,-,"CPython 3.13.18, Linux x86_64, 2 CPU"

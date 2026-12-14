@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest==8.3.5
+# Kyverno-equivalent JMESPath for scripts/kyverno_compare.py (dev/CI only).
+jmespath==1.0.1

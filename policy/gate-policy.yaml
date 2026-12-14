@@ -1,0 +1,53 @@
+# Single source of truth for the admission gate.
+# `python -m scpipe gate` enforces it directly; `--emit-kyverno` renders the
+# same rules into kyverno/clusterpolicy.yaml for the cluster.
+# OWNER is a placeholder: replace it with your own GitHub account / fork.
+apiVersion: scpipe/v1
+kind: GatePolicy
+
+# Public keys for local test signing (paths relative to this file). In the
+# cluster, Kyverno uses keyless (GitHub OIDC) identities instead - see below.
+keys: []
+
+image:
+  require_digest: true                 # tags are mutable; only digests are identities
+  allowed_repositories:
+    - ghcr.io/OWNER                    # matches ghcr.io/OWNER/*, not ghcr.io/OWNER-evil/*
+    - localhost:5000/demo-app          # throwaway local registry for the demo
+  revoked_digests: []                  # signed-but-vulnerable releases (replay defence)
+
+provenance:
+  trusted_builders:
+    - https://github.com/OWNER/supply-chain-pipeline/.github/workflows/ci.yml@refs/heads/main
+  repository: https://github.com/OWNER/supply-chain-pipeline
+  allowed_refs:
+    - refs/heads/main
+    - refs/tags/v*
+
+sbom:
+  required: true
+  deny:
+    - name: event-stream
+      versions: ["3.3.6"]
+      reason: flatmap-stream backdoor (2018)
+    - name: ctx
+      reason: hijacked PyPI package that exfiltrated environment variables (2022)
+    - name: pyyaml
+      versions: ["5.3", "5.3.1"]
+      reason: CVE-2020-14343 full_load code execution
+  protected_names:                     # look-alikes of these are denied (typosquats)
+    - requests
+    - urllib3
+    - cryptography
+    - pyyaml
+    - django
+    - numpy
+  internal_pins:                       # internal names an attacker could squat on PyPI
+    scpipe-internal-utils: "1.4.2"
+
+kyverno:
+  name: scpipe-verify-images
+  image_patterns:
+    - ghcr.io/OWNER/*
+  keyless_subject: https://github.com/OWNER/supply-chain-pipeline/.github/workflows/ci.yml@refs/heads/main
+  issuer: https://token.actions.githubusercontent.com

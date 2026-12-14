@@ -1,0 +1,20 @@
+# Secrets: signing keys must never be committed (CI uses keyless OIDC signing).
+.env
+*.key
+*.pem
+cosign.key
+cosign.pub.local
+# Generated evidence and build output
+out/
+build/
+dist/
+*.sbom.json
+*.intoto.jsonl
+*.sig
+# Python / IDE
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.idea/
+*.log
